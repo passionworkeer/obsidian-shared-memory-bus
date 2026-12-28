@@ -7,9 +7,9 @@
  */
 
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
-import fs from 'fs';
+import { resolveSpawnPlan } from '../shared-mcp/spawn-plan.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, '..');
@@ -83,6 +83,47 @@ async function runTest(name, cmd, args, cwd) {
       console.log(color('red', `  ${result.stderr.slice(0, 500)}`));
     }
     return { name, passed: false, duration, result };
+  }
+}
+
+// The proxy rejects GET /mcp. Its separate health endpoint confirms that the
+// child has initialized and is still running, regardless of CLI verbosity.
+export async function checkMcpHealth(fetchImpl = fetch, timeoutMs = 3000, env = process.env) {
+  let server;
+  try {
+    const { mode, entries } = resolveSpawnPlan(env);
+    const id = mode === 'monolithic' ? 'memory' : 'memory-retrieval';
+    server = entries.find(entry => entry.id === id);
+    if (!server) return { status: 'fail', message: `Missing MCP server in spawn plan: ${id}` };
+  } catch (error) {
+    return { status: 'fail', message: error.message };
+  }
+  const signal = AbortSignal.timeout(timeoutMs);
+  let response;
+  try {
+    response = await fetchImpl(`http://127.0.0.1:${server.port}/healthz`, {
+      method: 'GET', redirect: 'manual', signal,
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      return { status: 'fail', message: `MCP health check returned HTTP ${response.status}` };
+    }
+    const body = await response.json();
+    if (body?.ok !== true || body?.initialized !== true) {
+      return { status: 'fail', message: 'MCP proxy is not healthy and initialized' };
+    }
+    if (body.serverId !== server.id) {
+      return { status: 'fail', message: `MCP health check expected serverId ${server.id}` };
+    }
+    return { status: 'pass', message: 'MCP proxy and child are ready' };
+  } catch (error) {
+    if (!response && error.cause?.code === 'ECONNREFUSED') {
+      return { status: 'skip', message: 'Optional MCP proxy is offline (start with npm start)' };
+    }
+    return {
+      status: 'fail',
+      message: signal.aborted ? 'MCP health check timed out' : 'MCP health check failed or returned invalid JSON',
+    };
   }
 }
 
@@ -169,17 +210,13 @@ async function main() {
     PROJECT_ROOT
   ));
 
-  // 8. MCP 服务器检查 (检查端口)
+  // 8. MCP 服务器及子进程健康检查
   log('Checking MCP servers...', 'info');
-  const mcpCheck = await runCommand('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}',
-    'http://127.0.0.1:9338/mcp'], PROJECT_ROOT);
-  if (mcpCheck.code === 0 && mcpCheck.stdout.trim() === '200') {
-    log('✓ MCP servers running', 'pass');
-    results.push({ name: 'MCP Servers', passed: true, duration: 0 });
-  } else {
-    log('⚠ MCP servers not responding (may need to start with npm start)', 'warn');
-    results.push({ name: 'MCP Servers', passed: true, duration: 0, skipped: true });
-  }
+  const mcp = await checkMcpHealth();
+  log(mcp.message, mcp.status);
+  results.push({
+    name: 'MCP Servers', passed: mcp.status !== 'fail', skipped: mcp.status === 'skip', duration: 0,
+  });
 
   // 总结
   console.log(color('bold', '\n═══════════════════════════════════════════════════════'));
@@ -207,7 +244,9 @@ async function main() {
   process.exit(failed > 0 ? 1 : 0);
 }
 
-main().catch((err) => {
-  console.error(color('red', `Fatal error: ${err.message}`));
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(color('red', `Fatal error: ${err.message}`));
+    process.exit(1);
+  });
+}

@@ -3,8 +3,8 @@
  * Shared memory MCP helpers backed by the local .ai-memory store.
  *
  * Callable as:
- *   Node.js module: const { memory_boot, memory_search, memory_query, memory_write } = require("./ops/mcp-memory-tools")
- *   CLI:            node ops/mcp-memory-tools.js <boot|search|query|write> [args]
+ *   Node.js module: import { memory_search } from "./ops/mcp/mcp-memory-tools.js"
+ *   CLI:            node ops/mcp/mcp-memory-tools.js <boot|search|query|write> [args]
  *
  * CLI output is always JSON.
  */
@@ -13,8 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { fileURLToPath } from "node:url";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveStoreRoot as canonicalResolveStoreRoot } from "../../bus/store-root.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,7 +71,8 @@ function getContextPath(storeRoot) {
 let _bm25Helper = null;
 async function getBm25Search() {
   if (!_bm25Helper) _bm25Helper = await loadBm25Helper();
-  return _bm25Helper ? _bm25Helper.search : () => [];
+  if (typeof _bm25Helper?.search !== "function") throw new Error("BM25 search helper unavailable");
+  return _bm25Helper.search;
 }
 
 const VALID_SCOPES = new Set(["user", "project", "feedback", "reference"]);
@@ -109,27 +109,52 @@ function detectProjectKey({ project = "", cwd = "" } = {}) {
   return "default";
 }
 
-function readJsonl(jsonlPath) {
-  if (!fs.existsSync(jsonlPath)) {
-    return [];
+async function* readJsonl(jsonlPath) {
+  let file;
+  try {
+    file = await fs.promises.open(jsonlPath, "r");
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
   }
-  return fs
-    .readFileSync(jsonlPath, "utf8")
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => {
+
+  try {
+    for await (const line of file.readLines()) {
+      if (!line) continue;
+      let record;
       try {
-        return JSON.parse(line);
+        record = JSON.parse(line);
       } catch {
-        return null;
+        // Another client can still be appending the final line.
+        continue;
       }
-    })
-    .filter(Boolean);
+      if (record && typeof record === "object" && !Array.isArray(record)) yield record;
+    }
+  } finally {
+    await file.close();
+  }
 }
 
-function readProjectFacts(projectKey, { limit = 20, storeRoot } = {}) {
+function requestedLimit(value) {
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new Error("top_k must be a non-negative integer");
+  }
+  return limit;
+}
+
+async function readProjectFacts(projectKey, { limit = 20, storeRoot } = {}) {
+  if (limit === 0) return [];
   const jsonlPath = path.join(getProjectsRoot(storeRoot), `${projectKey}.jsonl`);
-  return readJsonl(jsonlPath).filter((record) => !record.extraction_failed).reverse().slice(0, limit);
+  // Keep just the latest usable records. Never reverse a copy of the full log.
+  const recent = [];
+  let next = 0;
+  for await (const record of readJsonl(jsonlPath)) {
+    if (record.extraction_failed) continue;
+    recent[next] = record;
+    next = (next + 1) % limit;
+  }
+  return recent.slice(next).concat(recent.slice(0, next)).reverse();
 }
 
 // Sanitize a single fact value before splicing it into the boot prompt.
@@ -184,31 +209,46 @@ function buildBootContext(globalMd, facts, projectKey) {
   return assembled;
 }
 
-function collectSearchDocuments(projectKey, storeRoot) {
+async function collectSearchDocuments(projectKey, storeRoot) {
   const projectsRoot = getProjectsRoot(storeRoot);
-  const targets = projectKey
-    ? [path.join(projectsRoot, `${projectKey}.jsonl`)]
-    : fs.existsSync(projectsRoot)
-      ? fs
-          .readdirSync(projectsRoot)
-          .filter((name) => name.endsWith(".jsonl"))
-          .map((name) => path.join(projectsRoot, name))
-      : [];
+  let targets;
+  if (projectKey) {
+    targets = [`${projectKey}.jsonl`];
+  } else {
+    try {
+      const entries = await fs.promises.readdir(projectsRoot, { withFileTypes: true });
+      targets = entries.filter(entry => entry.isFile() && entry.name.endsWith(".jsonl"))
+        .map(entry => entry.name).sort();
+    } catch (error) {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    }
+  }
 
   const docs = [];
-  for (const jsonlPath of targets) {
-    const project = path.basename(jsonlPath, ".jsonl");
-    for (const record of readJsonl(jsonlPath)) {
-      if (!record || !record.id || record.extraction_failed) {
-        continue;
-      }
-      const text = [record.content, ...(record.facts || []), ...(record.decisions || [])]
-        .filter(Boolean)
-        .join(" ");
+  for (const name of targets) {
+    const project = path.basename(name, ".jsonl");
+    for await (const record of readJsonl(path.join(projectsRoot, name))) {
+      if (record.id == null || record.id === "" || record.extraction_failed) continue;
+      const content = typeof record.content === "string" ? record.content : "";
+      const facts = Array.isArray(record.facts) ? record.facts : [];
+      const decisions = Array.isArray(record.decisions) ? record.decisions : [];
+      const text = [content, ...facts, ...decisions].filter(Boolean)
+        .map(value => typeof value === "string" ? value : JSON.stringify(value)).join(" ");
+      // BM25 returns an opaque ID. Use the row index so duplicate external
+      // IDs cannot select another project's record or require a second scan.
       docs.push({
-        id: record.id,
+        id: String(docs.length),
         text,
-        _raw: { ...record, project: record.project || project },
+        record: {
+          id: String(record.id),
+          project: record.project || project,
+          date: String(record.t || "").slice(0, 10) || null,
+          content,
+          facts,
+          decisions,
+          session_type: record.session_type || "note",
+        },
       });
     }
   }
@@ -251,7 +291,7 @@ async function memory_boot({ agent_id: _agentId, project = "", cwd = "", top_k =
   const projectKey = detectProjectKey({ project, cwd });
   const globalPath = path.join(storeRoot, "global.md");
   const globalMd = fs.existsSync(globalPath) ? fs.readFileSync(globalPath, "utf8").trim() : "";
-  const facts = readProjectFacts(projectKey, { limit: Number(top_k) || 20, storeRoot });
+  const facts = await readProjectFacts(projectKey, { limit: requestedLimit(top_k), storeRoot });
 
   return {
     source: "memory_boot",
@@ -274,26 +314,18 @@ async function memory_search({ query = "", project = "", cwd = "", top_k = 10 } 
 
   const storeRoot = await resolveStoreRoot();
   const projectKey = project || cwd ? detectProjectKey({ project, cwd }) : "";
-  const docs = collectSearchDocuments(projectKey, storeRoot);
+  const topK = requestedLimit(top_k);
+  const docs = await collectSearchDocuments(projectKey, storeRoot);
   if (docs.length === 0) {
     return { query, project: projectKey || null, results: [], total_docs: 0 };
   }
 
   const bm25Fn = await getBm25Search();
-  const hits = bm25Fn(docs, String(query), { topK: Number(top_k) || 10 });
-  const results = hits.map((hit) => {
-    const record = hit._raw || docs.find((doc) => doc.id === hit.id)?._raw || {};
-    return {
-      id: hit.id,
-      score: Math.round(Number(hit.score || 0) * 1000) / 1000,
-      project: record.project || null,
-      date: String(record.t || "").slice(0, 10) || null,
-      content: record.content || "",
-      facts: Array.isArray(record.facts) ? record.facts : [],
-      decisions: Array.isArray(record.decisions) ? record.decisions : [],
-      session_type: record.session_type || "note",
-    };
-  });
+  const hits = bm25Fn(docs, String(query), { topK });
+  const results = hits.map(({ id, score }) => ({
+    ...docs[id].record,
+    score: Math.round(score * 1000) / 1000,
+  }));
 
   return {
     query,
@@ -397,72 +429,56 @@ async function memory_write({ project = "", cwd = "", facts = [] } = {}) {
 
 export { memory_boot, memory_search, memory_query, memory_write, MAX_FACT_FIELD_CHARS };
 
-// CLI entry point - only runs when executed directly
-async function runCli() {
-  const cmd = process.argv[2];
-  const args = process.argv.slice(3);
-
-  function parseArgs(argList) {
-    const options = {};
-    for (const arg of argList) {
-      if (arg.includes("=")) {
-        const [key, value] = arg.split("=", 2);
-        options[key.trim()] = value.trim();
-      } else {
-        options._ = options._ || [];
-        options._.push(arg);
-      }
-    }
-    return options;
+function parseArgs(args) {
+  const options = Object.create(null);
+  const positional = [];
+  for (const arg of args) {
+    const separator = arg.indexOf("=");
+    if (separator < 0) positional.push(arg);
+    else options[arg.slice(0, separator).trim()] = arg.slice(separator + 1).trim();
   }
+  return { options, positional };
+}
 
+async function runCli() {
   try {
-    const parsed = parseArgs(args);
+    const cmd = process.argv[2];
+    const { options, positional } = parseArgs(process.argv.slice(3));
+    const params = {
+      project: options.project || options.p,
+      cwd: options.cwd || "",
+      query: options.query || options.q || positional[0] || "",
+      top_k: options.top_k ?? options.topK,
+    };
     let result;
     switch (cmd) {
       case "boot":
-        result = memory_boot({
-          project: parsed.project || parsed.p,
-          cwd: parsed.cwd || parsed._?.[0] || process.cwd(),
-          top_k: parsed.top_k || parsed.topK,
-        });
+        result = await memory_boot({ ...params, cwd: params.cwd || positional[0] || process.cwd() });
         break;
       case "search":
-        result = memory_search({
-          query: parsed.query || parsed.q || parsed._?.[0] || "",
-          project: parsed.project || parsed.p,
-          cwd: parsed.cwd || "",
-          top_k: parsed.top_k || parsed.topK,
-        });
+        result = await memory_search(params);
         break;
       case "query":
-        result = memory_query({
-          query: parsed.query || parsed.q || parsed._?.[0] || "",
-          project: parsed.project || parsed.p,
-          cwd: parsed.cwd || "",
-          depth: parsed.depth || parsed.d || "compact",
-          top_k: parsed.top_k || parsed.topK,
-        });
+        result = await memory_query({ ...params, depth: options.depth || options.d || "compact" });
         break;
       case "write":
-        result = memory_write({
-          project: parsed.project || parsed.p,
-          cwd: parsed.cwd || "",
-          facts: parsed.facts ? JSON.parse(parsed.facts) : [],
+        result = await memory_write({
+          ...params,
+          cwd: params.cwd || process.cwd(),
+          facts: options.facts ? JSON.parse(options.facts) : [],
         });
         break;
       default:
         throw new Error(`Unknown command: ${cmd || "(none)"}. Use: boot | search | query | write`);
     }
+    if (result.error) throw new Error(result.error);
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } catch (error) {
     process.stderr.write(`${JSON.stringify({ ok: false, error: error.message }, null, 2)}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
-// Run CLI if this file is executed directly
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runCli();
 }
-

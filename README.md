@@ -56,7 +56,7 @@
 ```bash
 git clone https://github.com/passionworkeer/obsidian-shared-memory-bus.git
 cd obsidian-shared-memory-bus
-npm install
+npm ci
 npm start
 ```
 
@@ -80,6 +80,26 @@ node setup-mcp.js --target=cursor --dry-run
 ```
 
 当前自动配置目标包括 Claude Desktop、Cursor、Kiro、Windsurf、Cline、Roo Code 和 Goose。Qoder 的磁盘配置路径未经官方确认，默认只输出人工配置提示。Claude Code、Codex、Copilot、OpenCode 和其他 MCP 客户端可以手动填写上方 HTTP 端点，或使用仓库中的 Agent Skill/模板；`setup-mcp.js` 不会自动修改它们。
+
+## 离线试用项目记忆
+
+在仓库根目录用 Bash 运行下面这组命令。它只向本次创建的临时目录写入样例，不需要启动服务或配置 Obsidian。
+
+```bash
+(
+  set -e
+  store="$(mktemp -d)"
+  export AI_MEMORY_STORE="$store"
+  node ops/mcp/mcp-memory-tools.js write project=demo 'facts=[{"content":"service_mode=offline"}]'
+  node ops/mcp/mcp-memory-tools.js boot project=demo
+  node ops/mcp/mcp-memory-tools.js search project=demo query=offline
+  node ops/mcp/mcp-memory-tools.js query project=demo query=service_mode=offline depth=full
+)
+```
+
+核对 `written[0]` 与后续 `facts[0].id`、`results[0].id`。四次调用应读到同一条记录。参数无效时，命令向标准错误输出 JSON 并以非零状态退出。
+
+这组轻量命令使用 `projects/<项目名>.jsonl` 和本地 JavaScript BM25。省略 `project` 和 `cwd` 时，命令行的 `write` 和 `boot` 都采用当前目录名，`search` 和 `query` 搜索所有项目。旧版命令行默认写入的记录仍可用 `project=default` 访问。直接调用 JavaScript 模块的默认行为保持不变。MCP 服务另有结构化写入和 Python 混合检索流程。
 
 ## 存储位置
 
@@ -117,12 +137,15 @@ node setup-mcp.js --target=cursor --dry-run
 | `AI_MEMORY_SERVER_MODE` | `split`（默认）或 `monolithic` |
 | `AI_MEMORY_BASE_PORT` | 核心 MCP 服务的 base port，默认 9330 |
 | `AI_MEMORY_PYTHON` | Python 可执行文件路径 |
+| `AI_MEMORY_PY_METRICS_PORT` | Python 检索进程的本机监控端口，默认 9091 |
 | `AI_MEMORY_EMBED_BACKEND` | `hash`、`transformer`、`openai-compatible` 或 `gemini` |
 | `AI_MEMORY_EMBED_BASE_URL` | OpenAI-compatible 服务地址 |
 | `AI_MEMORY_EMBED_API_KEY` | embedding API key，建议只通过环境变量提供 |
 | `AI_MEMORY_EMBED_MODEL` | embedding 模型名称 |
 
 完整示例见 [.env.example](.env.example)。
+
+Python 检索进程运行时，可从 `http://127.0.0.1:9091/metrics` 读取监控数据。延迟直方图 `memory_search_latency_seconds` 的 `_sum` 累加实际秒数，`_count` 统计有效样本。桶的 `le` 标签已从 `<=0.1` 改为 `0.1` 这样的数值。按旧标签筛选的仪表盘需要同步更新。
 
 ## 测试
 

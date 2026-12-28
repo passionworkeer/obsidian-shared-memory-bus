@@ -438,6 +438,49 @@ class TestParseArgs:
 # Edge cases
 # ---------------------------------------------------------------------------
 
+class TestFormatResults:
+    def test_sparse_entry_does_not_hide_complete_results(self):
+        entries = {
+            "old": {"content": "Legacy entry", "search_text": None, "t": None},
+            "new": {
+                "record_id": "r2", "tool": "cli", "project": "demo", "type": "note",
+                "title": "Title", "excerpt": "Prepared excerpt", "t": "2026-04-20T10:00:00Z",
+                "content": "Longer text which should not replace the excerpt",
+            },
+        }
+        old, new = _semantic_search_module.format_results(
+            [("old", 1), ("new", 0.5)], entries, {}, {}, {}, {}, "entry",
+        )
+        assert old["rank"] == 1 and old["record_id"] == "old"
+        assert old["tool"] == "unknown"
+        assert old["project"] == old["type"] == old["t"] == ""
+        assert old["title"] == old["excerpt"] == "Legacy entry"
+        assert new["rank"] == 2 and new["record_id"] == "r2"
+        for key in ("tool", "project", "type", "title", "excerpt"):
+            assert new[key] == entries["new"][key]
+        assert new["t"] == "2026-04-20T10:00:00"
+
+    def test_bounded_fallback_preserves_an_explicitly_empty_excerpt(self):
+        entries = {
+            "long": {"search_text": "x" * 500},
+            "blank": {"excerpt": "", "content": "Do not revive this text", "title": "Hidden"},
+        }
+        long, blank = _semantic_search_module.format_results(
+            [("long", 1), ("blank", 0.5)], entries, {}, {}, {}, {}, "entry",
+        )
+        assert long["title"] == "x" * 120
+        assert long["excerpt"] == "x" * 240
+        assert blank["excerpt"] == ""
+
+    def test_generated_excerpt_and_title_use_redaction(self):
+        with patch.object(_semantic_search_module, "redact_sensitive", return_value="[REDACTED]") as redact:
+            result, = _semantic_search_module.format_results(
+                [("old", 1)], {"old": {"content": "Legacy   text"}}, {}, {}, {}, {}, "entry",
+            )
+        redact.assert_called_once_with("Legacy text")
+        assert result["excerpt"] == result["title"] == "[REDACTED]"
+
+
 class TestEdgeCases:
     """Tests for edge cases across all functions."""
 

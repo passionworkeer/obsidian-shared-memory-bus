@@ -110,3 +110,42 @@ describe("bm25 — search", () => {
     }
   });
 });
+
+describe("bm25 — project memory lookup", () => {
+  test("ordinary words like constructor and IDs like __proto__ are searchable", () => {
+    const docs = [
+      { id: "__proto__", text: "constructor patterns" },
+      { id: "constructor", text: "basic patterns" },
+    ];
+    const hits = search(docs, "constructor");
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].id, "__proto__");
+    assert.ok(Number.isFinite(hits[0].score) && hits[0].score > 0);
+    assert.deepEqual(search(docs, "patterns").map(hit => hit.id), ["__proto__", "constructor"]);
+  });
+
+  test("identical external IDs retain distinct document frequencies", () => {
+    const docs = [{ id: "42", text: "orange" }, { id: "42", text: "pear" }];
+    const hits = search(docs, "orange");
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].id, "42");
+    assert.ok(Math.abs(hits[0].score - Math.log(2)) < 1e-12);
+    assert.equal(search(docs, "orange pear").length, 2);
+  });
+
+  test("query repetition, empty documents and length normalization retain BM25 semantics", () => {
+    const docs = [
+      { id: "frequent", text: "pear pear other" },
+      { id: "single", text: "pear other other" },
+      { id: "empty", text: "" },
+    ];
+    const hits = search(docs, "pear pear");
+    const idf = Math.log(1 + 1.5 / 2.5);
+    const norm = 1.5 * (0.25 + 0.75 * 3 / 2);
+    assert.deepEqual(hits.map(row => row.id), ["frequent", "single"]);
+    assert.ok(Math.abs(hits[0].score - 2 * idf * 5 / (2 + norm)) < 1e-12);
+    assert.ok(Math.abs(hits[1].score - 2 * idf * 2.5 / (1 + norm)) < 1e-12);
+    assert.deepEqual(search(docs, "pear", { topK: 0 }), []);
+    assert.deepEqual(search(docs, "pear", { topK: -1 }), []);
+  });
+});

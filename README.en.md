@@ -56,7 +56,7 @@ With `AI_MEMORY_SERVER_MODE=monolithic`, the four memory services are replaced b
 ```bash
 git clone https://github.com/passionworkeer/obsidian-shared-memory-bus.git
 cd obsidian-shared-memory-bus
-npm install
+npm ci
 npm start
 ```
 
@@ -75,6 +75,26 @@ node setup-mcp.js --target=cursor --dry-run
 ```
 
 Automatic configuration currently supports Claude Desktop, Cursor, Kiro, Windsurf, Cline, Roo Code, and Goose. Qoder's on-disk path is not officially verified, so the script prints a manual configuration hint unless the file already exists. Claude Code, Codex, Copilot, OpenCode, and other MCP clients can use the HTTP endpoints manually or through the repository's Agent Skill/templates; `setup-mcp.js` does not modify those clients automatically.
+
+## Try project memory offline
+
+Run this Bash example from the repository root. It writes sample data into a fresh temporary directory and needs no running services or Obsidian setup.
+
+```bash
+(
+  set -e
+  store="$(mktemp -d)"
+  export AI_MEMORY_STORE="$store"
+  node ops/mcp/mcp-memory-tools.js write project=demo 'facts=[{"content":"service_mode=offline"}]'
+  node ops/mcp/mcp-memory-tools.js boot project=demo
+  node ops/mcp/mcp-memory-tools.js search project=demo query=offline
+  node ops/mcp/mcp-memory-tools.js query project=demo query=service_mode=offline depth=full
+)
+```
+
+Compare `written[0]` with `facts[0].id` and `results[0].id` in the subsequent responses. Each invocation should find the same record. Invalid requests produce JSON on stderr and a nonzero exit status.
+
+This lightweight CLI uses `projects/<project>.jsonl` and local JavaScript BM25. With both `project` and `cwd` omitted, CLI `write` and `boot` use the current directory name, while `search` and `query` search all projects. Use `project=default` to access records saved by earlier CLI defaults. The JavaScript module defaults are unchanged. The MCP service has a separate structured write and Python hybrid retrieval pipeline.
 
 ## Store-root resolution
 
@@ -112,12 +132,15 @@ Common environment variables:
 | `AI_MEMORY_SERVER_MODE` | `split` (default) or `monolithic` |
 | `AI_MEMORY_BASE_PORT` | Core MCP base port; default 9330 |
 | `AI_MEMORY_PYTHON` | Python executable |
+| `AI_MEMORY_PY_METRICS_PORT` | Loopback metrics port of the Python search worker, default 9091 |
 | `AI_MEMORY_EMBED_BACKEND` | `hash`, `transformer`, `openai-compatible`, or `gemini` |
 | `AI_MEMORY_EMBED_BASE_URL` | OpenAI-compatible endpoint |
 | `AI_MEMORY_EMBED_API_KEY` | Embedding API key; environment variables are recommended |
 | `AI_MEMORY_EMBED_MODEL` | Embedding model name |
 
 See [.env.example](.env.example) for a fuller example.
+
+While the Python search worker is running, read its metrics at `http://127.0.0.1:9091/metrics`. The `memory_search_latency_seconds` histogram reports elapsed seconds in `_sum` and valid observations in `_count`. Update dashboard filters for numeric bucket labels such as `le="0.1"` in place of `le="<=0.1"`.
 
 ## Tests
 

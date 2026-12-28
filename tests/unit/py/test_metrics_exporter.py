@@ -1,8 +1,10 @@
 """Tests for retrieval/metrics_exporter.py"""
-import pytest
 import threading
 import time
+from http.client import HTTPConnection
 from unittest.mock import patch, MagicMock
+
+import pytest
 
 from retrieval.metrics_exporter import (
     record_search_latency,
@@ -255,6 +257,53 @@ class TestStartMetricsExporter:
         server = start_metrics_exporter()
         assert server.server_address[1] == 9091  # default port
         server.shutdown()
+
+
+def test_http_latency_histogram_is_cumulative_and_resettable(monkeypatch):
+    monkeypatch.setattr("retrieval.metrics_exporter._PORT", 0)
+    reset_counters()
+    server = start_metrics_exporter()
+    connection = HTTPConnection(*server.server_address, timeout=5)
+    prefix = "memory_search_latency_seconds"
+
+    def scrape():
+        connection.request("GET", "/metrics")
+        response = connection.getresponse()
+        assert response.status == 200
+        samples = {}
+        for line in response.read().decode().splitlines():
+            if line.startswith(prefix):
+                key, value = line.split()
+                assert key not in samples
+                samples[key] = float(value)
+        return samples
+
+    try:
+        # Include zero, exact boundaries, and one observation beyond the last bucket.
+        latencies = [0.0, 0.01, 0.1, 0.25, 12.25]
+        for latency in latencies:
+            record_search_latency(latency)
+        actual = scrape()
+        bounds = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 10.0]
+        expected = {
+            f'{prefix}_bucket{{le="{bound}"}}': sum(value <= bound for value in latencies)
+            for bound in bounds
+        }
+        expected[f'{prefix}_bucket{{le="+Inf"}}'] = len(latencies)
+        expected[f"{prefix}_count"] = len(latencies)
+        expected[f"{prefix}_sum"] = sum(latencies)
+        assert actual == pytest.approx(expected)
+        assert scrape() == actual
+        for invalid in (None, "bad", True, -0.01, float("nan"), float("inf"), -float("inf"), 10**400):
+            record_search_latency(invalid)
+        assert scrape() == actual
+        reset_counters()
+        assert scrape() == dict.fromkeys(expected, 0.0)
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        reset_counters()
 
 
 class TestEndToEndMetrics:

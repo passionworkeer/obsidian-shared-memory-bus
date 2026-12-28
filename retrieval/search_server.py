@@ -67,8 +67,6 @@ except ImportError:
     def start_metrics_exporter():
         return None
 
-_METRICS_SERVER = None
-
 
 # ---------------------------------------------------------------------------
 # Schema validation flag (needed here for timeline action)
@@ -286,8 +284,13 @@ def handle_search(request_id: str, payload: Dict[str, object], workspace_root: s
     try:
         response = execute_search(normalize_request_payload(payload), workspace_root=workspace_root)
 
-        # Record cache hit / miss based on the response metadata
-        cache_hit = response.get("cacheHit") or response.get("cache_hit")
+        # Result reuse and embedding reuse are separate metrics. Prefer the
+        # current explicit flag (including False) over older flat responses.
+        cache_state = response.get("cacheState")
+        if isinstance(cache_state, dict) and "searchResultCacheHit" in cache_state:
+            cache_hit = cache_state["searchResultCacheHit"]
+        else:
+            cache_hit = response.get("cacheHit") or response.get("cache_hit")
         if cache_hit:
             increment_cache_hits(1)
         else:
@@ -307,65 +310,61 @@ def handle_search(request_id: str, payload: Dict[str, object], workspace_root: s
 # Server loop
 # ---------------------------------------------------------------------------
 
-def run_server() -> None:
-    global _METRICS_SERVER
+def _dispatch_request(request_id: str, payload: dict) -> dict:
     from runtime_support import normalize_bool, normalize_int
 
-    # Start the Prometheus metrics exporter (port 9091) — non-blocking, daemon thread.
-    _METRICS_SERVER = start_metrics_exporter()
+    action = normalize_spaces(str(payload.get("action", "search"))).lower() or "search"
+    if action == "health":
+        return handle_health(request_id)
+    if action == "clear_cache":
+        include_data_caches = normalize_bool(
+            payload.get("include_data_caches", payload.get("includeDataCaches", False)), fallback=False
+        )
+        return handle_clear_cache(request_id, include_data_caches)
+    if action == "get_records":
+        record_ids = payload.get("ids", [])
+        if not isinstance(record_ids, list):
+            raise ValueError("ids must be an array")
+        record_ids = [normalize_spaces(str(rid)) for rid in record_ids if normalize_spaces(str(rid))]
+        if not record_ids:
+            raise ValueError("ids cannot be empty")
+        return handle_get_records(request_id, record_ids)
+    if action == "timeline":
+        anchor_id = normalize_spaces(str(payload.get("anchor_id", "")))
+        if not anchor_id:
+            raise ValueError("anchor_id is required")
+        depth_before = normalize_int(payload.get("depth_before"), fallback=3, minimum=0)
+        depth_after = normalize_int(payload.get("depth_after"), fallback=3, minimum=0)
+        return handle_timeline(request_id, anchor_id, depth_before, depth_after)
+    if action != "search":
+        raise ValueError(f"unsupported-action:{action}")
+    workspace_root = normalize_spaces(str(payload.get("workspace_root", ""))) or None
+    return handle_search(request_id, payload, workspace_root=workspace_root)
 
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
 
-        request_id = ""
-        try:
-            payload = json.loads(line)
-            request_id = normalize_spaces(str(payload.get("id", "")))
-            action = normalize_spaces(str(payload.get("action", "search"))).lower() or "search"
-
-            if action == "health":
-                write_server_response(handle_health(request_id))
+def run_server() -> None:
+    """Serve one input stream and release its metrics port even on a broken pipe."""
+    metrics = start_metrics_exporter()
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
                 continue
-
-            if action == "clear_cache":
-                include_data_caches = normalize_bool(
-                    payload.get("include_data_caches", payload.get("includeDataCaches", False)), fallback=False
-                )
-                write_server_response(handle_clear_cache(request_id, include_data_caches))
-                continue
-
-            if action == "get_records":
-                record_ids = payload.get("ids", [])
-                if not isinstance(record_ids, list):
-                    raise ValueError("ids must be an array")
-                record_ids = [normalize_spaces(str(rid)) for rid in record_ids if normalize_spaces(str(rid))]
-                if not record_ids:
-                    raise ValueError("ids cannot be empty")
-                write_server_response(handle_get_records(request_id, record_ids))
-                continue
-
-            if action == "timeline":
-                anchor_id = normalize_spaces(str(payload.get("anchor_id", "")))
-                if not anchor_id:
-                    raise ValueError("anchor_id is required")
-                depth_before = normalize_int(payload.get("depth_before"), fallback=3, minimum=0)
-                depth_after = normalize_int(payload.get("depth_after"), fallback=3, minimum=0)
-                write_server_response(handle_timeline(request_id, anchor_id, depth_before, depth_after))
-                continue
-
-            if action != "search":
-                raise ValueError(f"unsupported-action:{action}")
-
-            workspace_root = normalize_spaces(str(payload.get("workspace_root", ""))) or None
-            write_server_response(handle_search(request_id, payload, workspace_root=workspace_root))
-
-        except Exception as exc:
-            error_payload: Dict[str, object] = {
-                "ok": False,
-                "error": str(exc),
-            }
-            if request_id:
-                error_payload["id"] = request_id
-            write_server_response(error_payload)
+            request_id = ""
+            try:
+                payload = json.loads(line)
+                if not isinstance(payload, dict):
+                    raise ValueError("request must be a JSON object")
+                request_id = normalize_spaces(str(payload.get("id", "")))
+                response = _dispatch_request(request_id, payload)
+            except Exception as exc:
+                response = {"ok": False, "error": str(exc)}
+                if request_id:
+                    response["id"] = request_id
+            write_server_response(response)
+    finally:
+        if metrics is not None:
+            try:
+                metrics.shutdown()
+            finally:
+                metrics.server_close()

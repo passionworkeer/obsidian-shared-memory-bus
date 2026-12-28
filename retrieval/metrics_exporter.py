@@ -7,7 +7,7 @@ import os
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict
 from urllib.parse import urlsplit
 
@@ -16,8 +16,9 @@ _METRICS_LOCK = threading.Lock()
 _SEARCH_LATENCY_BUCKETS = [
     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 10.0
 ]
-_LATENCY_HISTOGRAM: Dict[str, float] = {f"<={b}": 0.0 for b in _SEARCH_LATENCY_BUCKETS}
+_LATENCY_HISTOGRAM: Dict[str, float] = {str(b): 0.0 for b in _SEARCH_LATENCY_BUCKETS}
 _LATENCY_HISTOGRAM["+Inf"] = 0.0
+_LATENCY_SUM = 0.0
 _CACHE_HITS = 0.0
 _CACHE_MISSES = 0.0
 _WORKER_RESTARTS = 0.0
@@ -26,14 +27,19 @@ _START_TIME = time.monotonic()
 
 
 def record_search_latency(seconds: float) -> None:
-    if not isinstance(seconds, (int, float)) or seconds < 0:
+    global _LATENCY_SUM
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return
+    # Reject NaN, infinities and out-of-range integers before updating any bucket.
+    if not 0 <= seconds <= sys.float_info.max:
         return
     with _METRICS_LOCK:
         for bound in _SEARCH_LATENCY_BUCKETS:
             if seconds <= bound:
-                _LATENCY_HISTOGRAM[f"<={bound}"] += 1
+                _LATENCY_HISTOGRAM[str(bound)] += 1
                 break
         _LATENCY_HISTOGRAM["+Inf"] += 1
+        _LATENCY_SUM += seconds
 
 
 def increment_cache_hits(count: int = 1) -> None:
@@ -64,8 +70,9 @@ def increment_active_requests(delta: int) -> None:
 
 
 def reset_counters() -> None:
-    global _CACHE_HITS, _CACHE_MISSES, _WORKER_RESTARTS
+    global _CACHE_HITS, _CACHE_MISSES, _WORKER_RESTARTS, _LATENCY_SUM
     with _METRICS_LOCK:
+        _LATENCY_SUM = 0.0
         _CACHE_HITS = 0.0
         _CACHE_MISSES = 0.0
         _WORKER_RESTARTS = 0.0
@@ -77,7 +84,9 @@ def _escape_label(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _format_histogram(name: str, help_text: str, documentation: Dict[str, float]) -> str:
+def _format_histogram(
+    name: str, help_text: str, documentation: Dict[str, float], total: float = 0.0
+) -> str:
     lines = [f"# HELP {name} {help_text}", f"# TYPE {name} histogram"]
     buckets_out = []
     cumulative = 0.0
@@ -89,7 +98,7 @@ def _format_histogram(name: str, help_text: str, documentation: Dict[str, float]
         cumulative += documentation[key]
         buckets_out.append(f'{name}_bucket{{le="{_escape_label(key)}"}} {cumulative}')
     buckets_out.append(f'{name}_bucket{{le="+Inf"}} {documentation.get("+Inf", 0.0)}')
-    buckets_out.append(f"{name}_sum 0.0")
+    buckets_out.append(f"{name}_sum {total}")
     buckets_out.append(f"{name}_count {documentation.get('+Inf', 0.0)}")
     return "\n".join(lines + buckets_out)
 
@@ -206,6 +215,7 @@ class _MetricsHandler(BaseHTTPRequestHandler):
                     "memory_search_latency_seconds",
                     "Search request latency in seconds (histogram)",
                     dict(_LATENCY_HISTOGRAM),
+                    total=_LATENCY_SUM,
                 ),
                 "",
             ]
@@ -223,19 +233,32 @@ class _MetricsHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"[metrics-exporter] {format % args}\n")
 
 
-def start_metrics_exporter() -> HTTPServer:
-    server = HTTPServer(("127.0.0.1", _PORT), _MetricsHandler)
-    server.daemon_threads = True
-    thread = threading.Thread(target=server.serve_forever, daemon=True, name="metrics-exporter")
-    thread.start()
-    sys.stderr.write(f"[metrics-exporter] listening on 127.0.0.1:{_PORT}\n")
+def _open_metrics_server() -> ThreadingHTTPServer:
+    # A persistent HTTP/1.1 connection must not prevent the listener from stopping.
+    server = ThreadingHTTPServer(("127.0.0.1", _PORT), _MetricsHandler)
+    sys.stderr.write(f"[metrics-exporter] listening on 127.0.0.1:{server.server_port}\n")
+    return server
+
+
+def start_metrics_exporter() -> ThreadingHTTPServer:
+    server = _open_metrics_server()
+    try:
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            daemon=True,
+            name="metrics-exporter",
+        )
+        thread.start()
+    except BaseException:
+        server.server_close()
+        raise
     return server
 
 
 if __name__ == "__main__":
-    sys.stderr.write(f"[metrics-exporter] starting standalone on 127.0.0.1:{_PORT}\n")
-    server = start_metrics_exporter()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        sys.exit(0)
+    with _open_metrics_server() as server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
