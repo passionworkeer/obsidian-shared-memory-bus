@@ -1,27 +1,11 @@
-# Code Of Conduct
+# Working together on yt
 
-## Our Pledge
-We want this project to be a welcoming, practical place to collaborate on local-first AI tooling, memory infrastructure, and MCP integrations.
+These expectations apply to issues, pull requests, reviews and project discussions. People use different clients, operating systems and languages. Give others enough context to reproduce a result. Ask about the setup before drawing conclusions about the person.
 
-Contributors, maintainers, and users are expected to act with respect, patience, and curiosity.
+- Describe the observed behavior, identify a command or code path and propose a check. Explain what would change your conclusion.
+- Respect privacy. Ask for a synthetic sample in place of real conversations or a personal vault. Do not quote a leaked secret in a reply.
+- Avoid harassment, intimidation, discriminatory remarks, personal attacks and repeated disruption. Respect requests to stop unwanted contact.
 
-## Expected Behavior
-- Be respectful and constructive
-- Focus criticism on ideas and implementations, not people
-- Assume good intent, especially when debugging unfamiliar setups
-- Share context clearly when reporting bugs or design concerns
-- Help keep the project safe by avoiding public disclosure of sensitive details
+For routine concerns use [the support route](SUPPORT.md). If details could put someone at risk, ask for a private channel first and share only the minimum context with a maintainer who is not involved. Report software vulnerabilities through [SECURITY.md](SECURITY.md).
 
-## Unacceptable Behavior
-- Harassment, intimidation, or personal attacks
-- Discriminatory language or exclusionary behavior
-- Publishing secrets, private logs, or exploit details irresponsibly
-- Repeatedly derailing technical discussions
-
-## Enforcement
-Maintainers may edit, hide, or remove content that violates this code of conduct and may restrict participation when necessary to protect the project and its contributors.
-
-## Reporting
-For routine behavior concerns, use the normal repository support path in [`SUPPORT.md`](SUPPORT.md).
-
-For security-sensitive concerns, follow [`SECURITY.md`](SECURITY.md) instead of posting details publicly.
+Maintainers may redirect a discussion, hide or remove harmful material, lock a thread or restrict participation. When explaining a moderation decision, protect the privacy of affected people.
