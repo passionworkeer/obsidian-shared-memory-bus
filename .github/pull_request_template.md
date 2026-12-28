@@ -1,28 +1,25 @@
 ## Summary
-- What changed?
-- Why did it change?
+Describe one user-visible problem, the change and the observable result.
 
 ## Breaking Changes
-Does this PR introduce any breaking changes? (e.g., changed API surface, removed features, changed default behavior)
 - [ ] No breaking changes
-- [ ] Yes — describe:
+- [ ] Existing users need a migration or configuration update (describe rollback)
 
 ## Related Issues
-- Closes #
-- Related to #
+Link relevant issues or explain the standalone use case.
 
 ## Test Plan
-- [ ] Unit tests added/updated
-- [ ] Integration test run against local stack
-- [ ] Manual verification (describe what you tested)
+List commands, operating systems, exit codes and skipped checks. For retrieval changes include the store type, service mode and a synthetic round trip.
+- [ ] Unit tests added or updated
+- [ ] Integration test run against an isolated stack
+- [ ] Manual verification described
 
 ## Validation
-- [ ] I ran the relevant install or verification commands
-- [ ] I checked that docs match script behavior
-- [ ] I checked for accidental secrets or personal paths
+- [ ] Ran the applicable installation or verification commands
+- [ ] Checked documentation against current script behavior
+- [ ] Removed secrets, private paths and record contents
 
 ## Scope
-What files/components does this PR touch?
 - [ ] Docs only
 - [ ] Runtime scripts
 - [ ] Shared MCP behavior
@@ -30,4 +27,4 @@ What files/components does this PR touch?
 - [ ] Validation tooling
 
 ## Notes
-- Any known follow-up work or limitations?
+Describe follow-up work, limitations and any new external data flow.

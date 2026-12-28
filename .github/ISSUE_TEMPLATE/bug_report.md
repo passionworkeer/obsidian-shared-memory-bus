@@ -6,33 +6,16 @@ labels: bug
 assignees: ""
 ---
 
-## What happened?
+## First failing step
+Which command or client action failed? Include the expected result, observed result and exit code.
 
-## What did you expect to happen?
-
-## Reproduction steps
-1.
-2.
-3.
+## Minimal reproduction
+Use synthetic records and explicit project names. Does the offline example pass? Does a second client see the same result?
 
 ## Environment
-- OS:
-- Shell:
-- Agent or client:
-- Workspace path:
+- Commit or version, OS and shell
+- Node and Python versions, installation method
+- CLI or MCP client, split or monolithic, default or shifted ports
+- First sanitized error, with paths and record contents removed
 
-## Relevant output
-Paste sanitized output only. Remove secrets, cookies, tokens, and private paths if needed.
-
-## Shared MCP status
-If relevant, include sanitized output from:
-
-Windows:
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $env:AI_MEMORY_ROOT\shared-mcp\status-shared-mcp.ps1
-```
-
-macOS/Linux:
-```bash
-~/.ai-memory/shared-mcp/status-shared-mcp.sh
-```
+For potential data exposure, use SECURITY.md privately. Do not attach your vault, environment or full logs.
