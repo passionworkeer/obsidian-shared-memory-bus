@@ -734,9 +734,20 @@ def format_results(
             key: round(float(value), 6) if isinstance(value, (int, float)) else value
             for key, value in raw_meta.items()
         }
-        search_text = entry.get("search_text", "")
-        content_text = entry.get("content", "")
+        search_text = str(entry.get("search_text") or "")
+        content_text = str(entry.get("content") or "")
         estimated_tokens = (len(search_text) + len(content_text)) // 4
+
+        # Older entries can predate the display fields added by search_index.
+        # Preserve explicit excerpts (including blank ones) and only synthesize
+        # missing text through the normal redaction policy.
+        if "excerpt" in entry:
+            excerpt = str(entry["excerpt"] or "")
+        else:
+            excerpt = redact_sensitive(normalize_spaces(search_text or content_text))
+        title = entry.get("title")
+        if title is None:
+            title = excerpt[:120] or entry_id
 
         drift_info = check_memory_drift(entry, workspace_hints)
 
@@ -746,12 +757,12 @@ def format_results(
             "record_id": entry.get("record_id", entry_id),
             "field": entry.get("field", "content"),
             "score": round(float(score), 6),
-            "tool": entry["tool"],
-            "project": entry["project"],
-            "type": entry["type"],
-            "t": entry["t"][:19] if entry["t"] else "",
-            "title": entry["title"][:140],
-            "excerpt": entry["excerpt"][:240],
+            "tool": str(entry.get("tool") or "unknown"),
+            "project": str(entry.get("project") or ""),
+            "type": str(entry.get("type") or ""),
+            "t": str(entry.get("t") or "")[:19],
+            "title": str(title)[:140],
+            "excerpt": excerpt[:240],
             "scope": entry.get("scope", ""),
             "visibility": entry.get("visibility", ""),
             "sourceKind": entry.get("sourceKind", ""),

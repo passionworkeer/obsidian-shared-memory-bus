@@ -222,6 +222,25 @@ class TestTimelineAction:
 # Action handler: search (default)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize(("response", "expected_hit"), [
+    ({"cacheState": {"searchResultCacheHit": True}}, True),
+    ({"cacheState": {"searchResultCacheHit": False}, "cacheHit": True}, False),
+    ({"cacheHit": True}, True),
+    ({"cache_hit": True}, True),
+    ({"cacheState": None}, False),
+    ({"cacheState": {"queryEmbeddingCacheHit": True}}, False),
+])
+def test_search_metrics_count_exactly_one_result_cache_event(response, expected_hit):
+    with patch("semantic_search.execute_search", return_value=response), \
+            patch.object(_server_mod, "increment_cache_hits") as hits, \
+            patch.object(_server_mod, "increment_cache_misses") as misses:
+        result = _server_mod.handle_search("request", {"query": "cache"})
+    assert result["id"] == "request"
+    counted, other = (hits, misses) if expected_hit else (misses, hits)
+    counted.assert_called_once_with(1)
+    other.assert_not_called()
+
+
 class TestSearchAction:
     def test_default_action_is_search(self, capsys):
         # No action specified — defaults to search
@@ -292,3 +311,43 @@ class TestServerErrors:
         responses = [json.loads(line) for line in stdout.strip().split("\n") if line]
         assert len(responses) == 1
         assert responses[0]["action"] == "health"
+
+
+class TestWorkerLifecycle:
+    def test_bad_input_does_not_drop_the_next_request(self, monkeypatch, capsys):
+        monkeypatch.setattr(_server_mod, "start_metrics_exporter", lambda: None)
+        monkeypatch.setattr(sys, "stdin", iter(["[]", '{"action": "health", "id": "next"}']))
+        _server_mod.run_server()
+        invalid, health = map(json.loads, capsys.readouterr().out.splitlines())
+        assert invalid == {"ok": False, "error": "request must be a JSON object"}
+        assert health["ok"] is True and health["id"] == "next"
+
+    def test_metrics_listener_released_when_input_ends(self, monkeypatch):
+        import metrics_exporter
+
+        monkeypatch.setattr(metrics_exporter, "_PORT", 0)
+        started = []
+
+        def start():
+            listener = metrics_exporter.start_metrics_exporter()
+            started.append(listener)
+            return listener
+
+        monkeypatch.setattr(_server_mod, "start_metrics_exporter", start)
+        monkeypatch.setattr(sys, "stdin", iter([]))
+        _server_mod.run_server()
+        assert len(started) == 1
+        assert started[0].socket.fileno() == -1
+
+    def test_metrics_listener_released_on_input_failure(self, monkeypatch):
+        def broken_input():
+            raise OSError("stdin unavailable")
+            yield
+
+        listener = MagicMock()
+        monkeypatch.setattr(_server_mod, "start_metrics_exporter", lambda: listener)
+        monkeypatch.setattr(sys, "stdin", broken_input())
+        with pytest.raises(OSError, match="stdin unavailable"):
+            _server_mod.run_server()
+        listener.shutdown.assert_called_once_with()
+        listener.server_close.assert_called_once_with()
